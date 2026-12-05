@@ -16,8 +16,9 @@ Method, fitted on the 12 public practice snapshots shipped in the kit:
   many picks to return -- none at all in a dead week.
 - Two gradient-boosted tree ensembles (model.json, fitted weights as data)
   score every eligible game: one trained on the breakout label, one on the
-  log of total visits after 30 days. The final ranking averages their
-  within-snapshot ranks.
+  log of total visits after 30 days. The final ranking weights their
+  within-snapshot ranks 3:1 toward the label ensemble, which ranks practice
+  breakouts better, and trims trailing picks it rates as near-hopeless.
 """
 
 import bisect
@@ -199,13 +200,19 @@ def rank_fraction(scores):
 
 
 def pick_count(plat_slope):
-    """How many picks this kind of week rewards (from practice snapshots)."""
+    """How many picks this kind of week rewards (from practice snapshots).
+
+    The score's denominator grows with every pick past the breakout count,
+    so listing extra games mostly dilutes: on the practice snapshots the
+    quiet weeks (2-4 breakouts) score best with about 4 picks and normal
+    weeks (4-8) with about 7, not the full 5/8 the breakout counts suggest.
+    """
     if plat_slope < -0.017:
         return 0  # platform drifting down hard: nothing breaks out
     if plat_slope < -0.002:
-        return 5  # quiet week: 2-4 breakouts
+        return 4  # quiet week: 2-4 breakouts
     if plat_slope < 0.015:
-        return 8  # normal week: 4-8 breakouts
+        return 7  # normal week: 4-8 breakouts
     return 10  # viral week: more breakouts than picks allowed
 
 
@@ -225,9 +232,21 @@ def solve(snapshot, model):
     total_scores = [ensemble_score(model["total"], f) for f in features]
     label_ranks = rank_fraction(label_scores)
     total_ranks = rank_fraction(total_scores)
-    combined = [a + b for a, b in zip(label_ranks, total_ranks)]
+    # The label ensemble (trained on the breakout outcome itself) ranks
+    # practice breakouts clearly better than the total-visits ensemble, so
+    # it carries most of the weight; the total-visits rank stays as a
+    # stabilizer for games whose label score is borderline.
+    combined = [0.75 * a + 0.25 * b for a, b in zip(label_ranks, total_ranks)]
     order = sorted(range(len(eligible)), key=lambda i: -combined[i])
-    return [eligible[i]["id"] for i in order[:count]]
+    chosen = order[:count]
+    # Trim trailing picks the label ensemble rates as near-hopeless: on the
+    # practice snapshots every breakout it scored below -3 was ranked far
+    # outside the picks anyway, and a hopeless tail pick only dilutes the
+    # score. Keep at least one pick -- an empty list scores 0 in any week
+    # where something did break out.
+    while len(chosen) > 1 and label_scores[chosen[-1]] < -3.0:
+        chosen.pop()
+    return [eligible[i]["id"] for i in chosen]
 
 
 def main():
